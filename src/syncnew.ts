@@ -2,6 +2,34 @@ import type { Song } from '@songloft/plugin-sdk';
 
 type CreateSongPayload = Parameters<typeof songloft.songs.create>[0][number];
 
+// 宿主 HTTP 入库：显式指定 plugin_entry_path='lxmusic'，避免 SDK songs.create
+// 把歌自动归属当前插件（stats）导致播放走 stats music/url 返回 404。
+async function createSongsViaHost(payloads: CreateSongPayload[]): Promise<Song[]> {
+  const base = await songloft.plugin.getHostUrl();
+  const token = await songloft.plugin.getToken();
+  const body = payloads.map((p) => ({
+    title: p.title,
+    artist: p.artist,
+    album: p.album,
+    cover_url: p.coverUrl,
+    duration: p.duration,
+    plugin_entry_path: 'lxmusic',
+    source_data: typeof p.sourceData === 'string' ? p.sourceData : JSON.stringify(p.sourceData),
+    dedup_key: p.dedupKey,
+    lyric_remote_url: p.lyricRemoteUrl,
+    is_video: p.isVideo,
+  }));
+  const res = await fetch(`${base}/api/v1/songs/remote`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`songs/remote ${res.status}: ${await res.text()}`);
+  const json: any = await res.json();
+  const list: Song[] = Array.isArray(json) ? json : (json?.data?.songs ?? json?.songs ?? []);
+  return list;
+}
+
 // ── 配置 ──────────────────────────────────────────────────────────────────────
 const SYNC_KEY = 'syncnew_config';
 
@@ -262,7 +290,7 @@ export async function runSync(opts?: { dryRun?: boolean }): Promise<SyncResult> 
       };
     });
 
-    const created = (await songloft.songs.create(payloads)) as Song[];
+    const created = (await createSongsViaHost(payloads)) as Song[];
     const ids = (created || []).map((s) => s.id).filter((id): id is number => typeof id === 'number');
     if (ids.length > 0 && cfg.playlistId) {
       await songloft.playlists.addSongs(cfg.playlistId, ids);
